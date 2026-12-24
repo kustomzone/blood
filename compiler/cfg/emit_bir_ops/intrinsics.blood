@@ -98,6 +98,22 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
     }
 }
 
+priv fn write_memo_nopad_fault(m: compiler.BirModule, mut slot: Option<compiler.AbiMemo>, ptr: compiler.PtrWidth, ty: u32) -> bool {
+    let memo = std.mem.take(mut slot) ?? compiler.abi_memo_at(m, ptr)
+    let bad = try { compiler.check_reachable_layouts(m, mut memo, [ty], .NopadOnly)?; false } catch {
+        compiler.BodyGap { .. } => true
+    }
+    slot = .Some(move memo)
+    bad
+}
+
+/// Whether `ty` reaches a `@repr(C, nopad)` padding fault under either pointer width, so
+/// `size_of`/`align_of` stays a `TypeSize` op and reaches post-monomorphization `layout_fault`.
+priv fn write_has_nopad_fault(m: compiler.BirModule, mut memo: LayoutMemos, ty: u32) -> bool {
+    if !compiler.module_has_checked_repr(m, .NopadOnly) { return false }
+    write_memo_nopad_fault(m, mut memo.m64, .B64, ty) || write_memo_nopad_fault(m, mut memo.m32, .B32, ty)
+}
+
 /// Layout, casts, identity words and the target singletons: rows that answer from types alone.
 priv fn write_meta_intrinsic(env: WriteEnv, dst: u32, row: blood.intrinsics.IntrinsicId, args: Vec<Arg>, type_args: Vec<blood.TyId>, regs: Vec<u32>, origin: Option<u32>, mut memo: LayoutMemos, mut out: Vec<compiler.BirInst>) fails { WriteGap } {
     let dt = regs[dst.to_u64()]
@@ -112,7 +128,7 @@ priv fn write_meta_intrinsic(env: WriteEnv, dst: u32, row: blood.intrinsics.Intr
             let is_size = row is blood.intrinsics.IntrinsicId.SizeOf
             let v64 = if is_size { l64.size } else { l64.align }
             let v32 = if is_size { l32.size } else { l32.align }
-            if v64 == v32 {
+            if v64 == v32 && !write_has_nopad_fault(env.module, mut memo, ty) {
                 compiler.BirOp.Const { dst, value: compiler.BirLiteral.Scalar { scalar: compiler.BirScalar.U64, bits: v64 } }
             } else {
                 compiler.BirOp.TypeSize { dst, ty, query: if is_size { compiler.LayoutQuery.Size } else { compiler.LayoutQuery.Align } }

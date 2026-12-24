@@ -90,18 +90,6 @@ priv fn struct_typedef_entry(m: BirModule, mut memo: EmitMemo, def: u32, at: u32
     (struct_type_name_in(m, memo, def), cand)
 }
 
-/// Whether `layout_fault` can reject a struct with `repr` (mirrors `compiler/codegen/layout.blood`).
-priv fn repr_has_layout_check(repr: BirRepr) -> bool {
-    match repr {
-        BirRepr.Union => true
-        BirRepr.Transparent => true
-        BirRepr.TargetInt { .. } => true
-        BirRepr.C { nopad } => nopad
-        BirRepr.Default => false
-        BirRepr.Tag { .. } => false
-    }
-}
-
 /// Validates written layouts (`layout_fault`) for every struct reachable from `root_tys` and
 /// `extra_enums` in traversal order, independent of demand-driven typedef emission (including
 /// `@repr(C, union)` fields, head-only enum variants, handle pointees, and dead registers).

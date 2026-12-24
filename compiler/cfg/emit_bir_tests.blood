@@ -855,6 +855,77 @@ test "typed writer: size_of and align_of fold target-invariant types and defer p
     assert ans32 is blood.eval.Val.Bits { bits: b32 } && b32 == want32
 }
 
+test "typed writer: size_of and align_of defer padded @repr(C, nopad) structs while folding tight ones" {
+    let t = writer_fixture()
+    // 0: u64, 5: u8, 6: view u8, 7: Tight { u64, u64 }, 8: Bad { u8, u64 }, 9: Pad32 { u64, view u8, u64 }
+    t.env.module.types.push(compiler.BirTypeNode.Scalar { scalar: compiler.BirScalar.U8 })
+    t.env.module.types.push(compiler.BirTypeNode.View { elem: 5 })
+    t.env.module.refs.push(compiler.BirRef.Layout { id: compiler.LayoutHash { a: 0x6100, b: 1, c: 2, d: 3 } })
+    t.env.module.refs.push(compiler.BirRef.Layout { id: compiler.LayoutHash { a: 0x6101, b: 1, c: 2, d: 3 } })
+    t.env.module.refs.push(compiler.BirRef.Layout { id: compiler.LayoutHash { a: 0x6102, b: 1, c: 2, d: 3 } })
+    t.env.module.types.push(compiler.BirTypeNode.Struct { def: 0 })
+    t.env.module.types.push(compiler.BirTypeNode.Struct { def: 1 })
+    t.env.module.types.push(compiler.BirTypeNode.Struct { def: 2 })
+    t.env.module.structs.push(compiler.BirStructDef {
+        def: 0,
+        fields: [compiler.BirField { name: "a", ty: 0, align: 0 }, compiler.BirField { name: "b", ty: 0, align: 0 }],
+        field_ranges: [.None, .None],
+        repr: .C { nopad: true },
+        align: 0,
+    })
+    t.env.module.structs.push(compiler.BirStructDef {
+        def: 1,
+        fields: [compiler.BirField { name: "a", ty: 5, align: 0 }, compiler.BirField { name: "b", ty: 0, align: 0 }],
+        field_ranges: [.None, .None],
+        repr: .C { nopad: true },
+        align: 0,
+    })
+    // Size 24 and align 8 on both 64-bit and 32-bit, but 4 padding bytes before `b` on 32-bit only.
+    t.env.module.structs.push(compiler.BirStructDef {
+        def: 2,
+        fields: [
+            compiler.BirField { name: "a", ty: 0, align: 0 },
+            compiler.BirField { name: "p", ty: 6, align: 0 },
+            compiler.BirField { name: "b", ty: 0, align: 0 },
+        ],
+        field_ranges: [.None, .None, .None],
+        repr: .C { nopad: true },
+        align: 0,
+    })
+    t.env.module.struct_order = [0, 1, 2]
+    t.env.types = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+    let queries: Vec<(u64, blood.intrinsics.IntrinsicId)> = [
+        (7, .SizeOf), (7, .AlignOf),
+        (8, .SizeOf), (8, .AlignOf),
+        (9, .SizeOf),
+    ]
+    let ops: Vec<OpId> = []
+    let changes: Vec<Vec<compiler.SlotChange>> = []
+    let last = writer_temp(mut t, 0, TempOwn.Plain)
+    for k in 0..queries.len() {
+        let (ty_idx, row) = queries[k]
+        let r = if k == 0 { last } else { writer_temp(mut t, 0, TempOwn.Plain) }
+        ops.push(writer_op(mut t, Op.Intrinsic { dst: r, row, args: [], type_args: [blood.Ordinal.of(ty_idx)] }))
+        changes.push([])
+        if k > 0 {
+            let sum = writer_temp(mut t, 0, TempOwn.Plain)
+            ops.push(writer_op(mut t, Op.Pure { dst: sum, scalar: Scalar.Binary { op: std.meta.BinOp.Add }, args: [Arg.Temp { temp: last }, Arg.Temp { temp: r }], traps: false }))
+            changes.push([])
+            last = sum
+        }
+    }
+    writer_block(mut t, ops, Term.Return { value: last }, [])
+    writer_rows(mut t, changes, [])
+    let f = writer_prepared(t)?
+    let insts = f.blocks[0].insts
+    assert insts[0].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 16, .. }, .. }
+    assert insts[1].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 8, .. }, .. }
+    assert insts[3].op is compiler.BirOp.TypeSize { ty: 8, query: compiler.LayoutQuery.Size, .. }
+    assert insts[5].op is compiler.BirOp.TypeSize { ty: 8, query: compiler.LayoutQuery.Align, .. }
+    assert insts[7].op is compiler.BirOp.TypeSize { ty: 9, query: compiler.LayoutQuery.Size, .. }
+}
+
 test "typed writer: lending a non-str temp as a slice is a gap, never a StrLen on its words" {
     let t = writer_fixture()
     let slice_in = writer_temp(mut t, 4, TempOwn.Plain)

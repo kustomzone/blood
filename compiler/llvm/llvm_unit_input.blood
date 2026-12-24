@@ -412,6 +412,24 @@ pub fn verify_unit_input(input: UnitInput) fails { BodyGap } {
     check_unit_leaves(input, self_def, n_tys, seen_c, seen_k, seen_q, mut enum_rows, const_bufs)?
 }
 
+/// Validates `layout_fault` across every `@repr(C, nopad)` struct reachable from `input.function`
+/// (and `input.consts`) under `input.target`. Returns without building a `BirModule` when no struct
+/// in `input.structs` is `@repr(C, nopad)`.
+pub fn check_unit_input_nopad_layouts(input: UnitInput) fails { BodyGap } {
+    let any = for s in input.structs {
+        if s.repr is .C { nopad: true } { break true }
+    } else { false }
+    if !any { return }
+    let target = target_from_triple(input.target) ?? fail BodyGap { reason: "target" }
+    let m = unit_input_own_module(input, input.function)
+    let memo = abi_memo_for(m, target)
+    let roots: Vec<u32> = []
+    let scratch: Vec<OpOperand> = []
+    collect_fn_root_tys(input.function, mut roots, mut scratch)
+    for c in input.consts { roots.push(c.ty) }
+    check_reachable_layouts(m, mut memo, move roots, .NopadOnly)?
+}
+
 pub fn callee_stub_fn(c: UnitCallee) -> BirFunction {
     let np = c.params.len()
     let params: Vec<BirParam> = Vec.with_capacity(np)
