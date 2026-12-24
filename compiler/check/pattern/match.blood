@@ -503,7 +503,7 @@ pub fn match_expr(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejec
                     if h.input is PatInput.View && ref_linear(env, mut s, hty, site(scrutinee))? {
                         let _ = v_bind_view(env, mut s, h.local, h.value)?
                     } else {
-                        let _ = v_bind(env, mut s, h.local, h.value)?
+                        let _ = pat_bind_root(env, mut s, h.local, h.value, h.bindings)?
                     }
                 }
                 marks.push(match_stage_mark(s))

@@ -1345,3 +1345,48 @@ test "pat_view_call_lends unions Result rows and pat_root_source guards bounds" 
     assert pat_root_source(open_env, mut st, oob) == oob
     assert pat_root_source(open_env, mut st, oob + 7) == oob + 7
 }
+
+test "pat_any_bind detects bindings across nested patterns and bounds cycles" {
+    let def0 = std.meta.Def { id: 0 }
+    let p0 = std.meta.Pat { id: 0 }
+    let p1 = std.meta.Pat { id: 1 }
+    let p2 = std.meta.Pat { id: 2 }
+    let p3 = std.meta.Pat { id: 3 }
+    let p4 = std.meta.Pat { id: 4 }
+    let p5 = std.meta.Pat { id: 5 }
+    let p6 = std.meta.Pat { id: 6 }
+    let p7 = std.meta.Pat { id: 7 }
+    let p8 = std.meta.Pat { id: 8 }
+    let p9 = std.meta.Pat { id: 9 }
+    let pats: Vec<std.meta.PatNode> = [
+        .Wildcard,
+        .Bind { name: "x" },
+        .Bare { name: "None" },
+        .U64 { value: 7 },
+        .Variant { ty: def0, variant: "None", fields: [] },
+        .Variant {
+            ty: def0,
+            variant: "Some",
+            fields: [std.meta.PatField { name: "value", pat: p0 }],
+        },
+        .Struct {
+            ty: def0,
+            fields: [std.meta.PatField { name: "value", pat: p1 }],
+        },
+        .Tuple { items: [p0, p6] },
+        .Or { alts: [p4, p7] },
+        .Variant {
+            ty: def0,
+            variant: "Loop",
+            fields: [std.meta.PatField { name: "next", pat: p9 }],
+        },
+    ]
+    assert !pat_any_bind(pats, [])
+    assert !pat_any_bind(pats, [p0, p2, p3, p4, p5])
+    assert !pat_any_bind(pats, [std.meta.Pat { id: 99 }])
+    assert !pat_any_bind(pats, [p9])
+    assert pat_any_bind(pats, [p1])
+    assert pat_any_bind(pats, [p0, p6])
+    assert pat_any_bind(pats, [p7])
+    assert pat_any_bind(pats, [p8])
+}

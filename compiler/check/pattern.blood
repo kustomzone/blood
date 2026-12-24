@@ -69,12 +69,69 @@ pub fn pat_root(mut s: State, t: blood.TyId, exit: blood.PatternExit) -> u32 {
     new_local_as(mut s, blood.cfg.CfgLocal { ty: t, binder: blood.Binder.View, role: blood.LocalRole.PatternRoot { exit } })
 }
 
-/// Read an indexed enum from its place, as for a field projection. A bare `Get`
-/// would materialize `BufGet`, hiding the lender from pattern view promotion.
-/// Redirecting a `for` loop binder via `coerce_loop_element` runs for every enum
-/// `PatternRoot { exit: Whole }`, even when no payload is lent: it allocates an
-/// alias local and turns a source write before returning a match on the binder
-/// into `AliasedLoopSource`.
+/// Whether a pattern root introduces at least one binding (including narrowed
+/// `is` fields) that `lower_pat_view_binds_cfg` can borrow from.
+@derive(Copy)
+priv enum PatBindings { Empty, Present }
+
+/// Whether `p` introduces at least one pattern binding (`PatNode.Bind`).
+priv fn pat_has_bind(pats: Vec<std.meta.PatNode>, p: std.meta.Pat, trail: PatTrail) -> bool {
+    if p.id >= pats.len() { return false }
+    match pats[p.id] {
+        .Bind { .. } => true
+        .Variant { fields, .. } | .Struct { fields, .. } => {
+            if fields.len() == 0 { return false }
+            let .Some(next) = trail.fresh(p, pats) else { return false }
+            for f in fields { if pat_has_bind(pats, f.pat, next) { break true } } else { false }
+        }
+        .Tuple { items } => {
+            if items.len() == 0 { return false }
+            let .Some(next) = trail.fresh(p, pats) else { return false }
+            for item in items { if pat_has_bind(pats, item, next) { break true } } else { false }
+        }
+        .Or { alts } => {
+            if alts.len() == 0 { return false }
+            let .Some(next) = trail.fresh(p, pats) else { return false }
+            for alt in alts { if pat_has_bind(pats, alt, next) { break true } } else { false }
+        }
+        // Bare patterns resolve only to enum variants (`pat_bare_at`); slice and
+        // range patterns are rejected as unsupported in `pat_walk_cols`.
+        .Wildcard | .Bool { .. } | .U64 { .. } | .I64 { .. } | .Str { .. } | .Lit { .. }
+        | .Bare { .. } | .Const { .. } | .Slice { .. } | .Range { .. } => false
+    }
+}
+
+/// Whether any pattern in `items` introduces a pattern binding.
+priv fn pat_any_bind(pats: Vec<std.meta.PatNode>, items: Vec<std.meta.Pat>) -> bool {
+    for p in items { if pat_has_bind(pats, p, PatTrail { ids: [] }) { break true } } else { false }
+}
+
+/// Bind a `PatternRoot` to `value`, redirecting non-consuming binding enum
+/// roots through `pat_root_source` so view promotion sees their lender while
+/// binding-free patterns keep `BufGet` and leave `for` binders untouched.
+priv fn pat_bind_root(
+    env: Env,
+    mut s: State,
+    root: u32,
+    value: u32,
+    bindings: PatBindings,
+) -> bool fails { blood.Unsupported } {
+    if s.b.names_place(blood.Ordinal.of(root.to_u64())) { return true }
+    let role = s.b.g.locals.rows[root.to_u64()].role
+    let src = if bindings is .Present && role is .PatternRoot { exit: .Whole } {
+        pat_root_source(env, mut s, value)
+    } else { value }
+    v_bind(env, mut s, root, src)?
+}
+
+/// Read an indexed enum from its place, as for a field projection, when a
+/// pattern introduces a binding that view promotion can borrow from. A bare
+/// `Get` materializes `BufGet`, hiding the lender from pattern view promotion,
+/// while binding-free patterns keep `BufGet` intact. Redirecting a `for` loop
+/// binder via `coerce_loop_element` runs for every non-consuming binding enum
+/// pattern, even when no bound payload is lent: it allocates an alias local
+/// and turns a source write before returning a match on the binder into
+/// `AliasedLoopSource`.
 priv fn pat_root_source(env: Env, mut s: State, value: u32) -> u32 {
     if value.to_u64() >= s.vals.len() { return value }
     if s.loops.len() == 0 && !(s.vals[value.to_u64()].shape is .Get { .. }) { return value }

@@ -1,7 +1,13 @@
 namespace blood.check;
 
 @derive(Copy)
-pub struct PatHolder { pub local: u32, pub value: u32, pub input: PatInput = PatInput.View, pub staged: bool = false }
+pub struct PatHolder {
+    pub local: u32,
+    pub value: u32,
+    pub input: PatInput = .View,
+    pub staged: bool = false,
+    priv bindings: PatBindings,
+}
 pub struct PatSubject { pub t: blood.TyId, pub input: PatInput, pub holders: Vec<PatHolder>, pub columns: Vec<PatColumn> = [] }
 
 priv struct SplitSubject { priv values: Vec<CArg>, priv holders: Vec<PatHolder>, priv columns: Vec<PatColumn> }
@@ -176,7 +182,11 @@ priv fn pat_subject_whole(env: Env, mut s: State, r: Request, scrutinee: std.met
 /// `pat_tag_view` when a read-only pattern only inspects the tag of an inline-cell enum.
 priv fn pat_stage_holder(env: Env, mut s: State, value: u32, t: blood.TyId, input: PatInput, pats: Vec<std.meta.Pat>, exit: blood.PatternExit) -> (PatHolder, blood.TyId) fails { blood.Rejected, blood.Unsupported } {
     let (staged, root_ty) = if input is .View { pat_tag_view(env, mut s, value, t, pats)? } else { (value, t) }
-    (PatHolder { local: pat_root(mut s, root_ty, exit), value: staged, input }, root_ty)
+    let bindings: PatBindings = if input is .View && exit is .Whole
+        && pat_any_bind(env.d.pats, pats) {
+        .Present
+    } else { .Empty }
+    (PatHolder { local: pat_root(mut s, root_ty, exit), value: staged, input, bindings }, root_ty)
 }
 
 /// Stages a match scrutinee. Tuple literals that every arm destructures (including nested tuple

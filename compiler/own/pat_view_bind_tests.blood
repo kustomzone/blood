@@ -437,3 +437,62 @@ test "pat view binds: CFG emits deterministic Lend of VariantField" {
     assert ib.cfg.closures.rows.len() == 1
     assert !pv_has_variant_lend(ib.cfg.closures.rows[0].body)
 }
+
+test "pat view binds: binding-free indexed enum patterns keep BufGet" {
+    let pre = """
+        namespace p;
+        struct Row { o: Option<str>, n: u64 }
+        """
+    let is_none = """
+        fn f(ps: Vec<Option<Row>>, i: u64) -> bool {
+            if ps[i] is .None { true } else { false }
+        }
+        """
+    assert gate_get_kinds(gate_run("${pre}${is_none}", ".f")?) == [true]
+    let is_wild = """
+        fn f(ps: Vec<Option<Row>>, i: u64) -> bool {
+            if ps[i] is .Some(_) { true } else { false }
+        }
+        """
+    assert gate_get_kinds(gate_run("${pre}${is_wild}", ".f")?) == [true]
+    let match_wild = """
+        fn f(ps: Vec<Option<Row>>, i: u64) -> bool {
+            match ps[i] { .Some { .. } => false, .None => true }
+        }
+        """
+    assert gate_get_kinds(gate_run("${pre}${match_wild}", ".f")?) == [true]
+    let let_none = """
+        fn f(ps: Vec<Option<Row>>, i: u64) -> bool {
+            let .None = ps[i] else { return false }
+            true
+        }
+        """
+    assert gate_get_kinds(gate_run("${pre}${let_none}", ".f")?) == [true]
+    let split = """
+        fn f(
+            xs: Vec<Option<Row>>,
+            ys: Vec<Option<Row>>,
+        ) -> Option<view Row> from { xs } {
+            match (xs[0], ys[0]) {
+                (.Some(x), .None) => .Some(x)
+                _ => .None
+            }
+        }
+        """
+    assert gate_get_kinds(gate_run("${pre}${split}", ".f")?) == [true]
+    let narrowed = """
+        enum Slot { Full { row: Row }, Empty }
+        fn f(xs: Vec<Slot>) -> Option<view Row> from { xs } {
+            for s in xs {
+                if s is Slot.Full { .. } {
+                    let v: view Row = s.row
+                    return .Some(v)
+                }
+            }
+            .None
+        }
+        """
+    let pb = compile_probe("${GATE_STD}${pre}${narrowed}", ".f")?
+    assert pb.verdict == "accepted"
+    assert gate_loans_closed(gate_run_body(move pb)?)
+}

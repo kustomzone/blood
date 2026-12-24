@@ -105,7 +105,15 @@ pub fn ref_is(env: Env, mut s: State, r: Request, base: std.meta.Expr, p: std.me
         pat_tag_view(env, mut s, value, t, [p])?
     } else { (value, t) }
     let root = pat_root(mut s, root_ty, if take_apart { blood.PatternExit.Apart } else { blood.PatternExit.Whole })
-    let bound = if linear && !apart && !consume { v_bind_view(env, mut s, root, subject)? } else { v_bind(env, mut s, root, subject)? }
+    let bound = if linear && !apart && !consume {
+        v_bind_view(env, mut s, root, subject)?
+    } else {
+        let bindings: PatBindings = if !consume
+            && (scoped.bindings.len() != 0 || narrow_binds.len() != 0) {
+            .Present
+        } else { .Empty }
+        pat_bind_root(env, mut s, root, subject, bindings)?
+    }
     // A `match` over a binding of a value the test leaves whole owns only what the binding does,
     // judged even when the test is dead code, since its body is still checked.
     let binds: Vec<MatchCopyBind> = if take_apart { [] } else {
@@ -618,7 +626,15 @@ pub fn destructure(env: Env, mut s: State, r: Request, written: std.meta.Ty, inp
     // enum pattern whose unmatched variants carry no linear obligation, takes every value apart.
     let apart = access is PatInput.Consume && (total || ref_enum) && pat_opens(env.d.pats, pattern, PatTrail { ids: [] })
     let root = pat_root(mut s, t, if apart { blood.PatternExit.Apart } else { blood.PatternExit.Whole })
-    let dead = if access is PatInput.View && ref_linear(env, mut s, t, at)? { !v_bind_view(env, mut s, root, value)? } else { !v_bind(env, mut s, root, value)? }
+    let dead = if access is .View && ref_linear(env, mut s, t, at)? {
+        !v_bind_view(env, mut s, root, value)?
+    } else {
+        let bindings: PatBindings = if access is .View
+            && plan.rows.any({ row => row.slots.len() != 0 }) {
+            .Present
+        } else { .Empty }
+        !pat_bind_root(env, mut s, root, value, bindings)?
+    }
     let staged = match_stage_mark(s)
     s.b.settle_scopes(held)?
     let dispatch = s.b.at
