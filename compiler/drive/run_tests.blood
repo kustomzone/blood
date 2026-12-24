@@ -258,26 +258,27 @@ test "blood run: cache keys, exit codes, env stripping, and cache base resolutio
     ])
     assert stripped == ["PATH=/usr/bin", "BLOOD_DB=.blood/store-main", "MY_BLOOD_PROFILE_KEEP=1"]
 
-    // POSIX cache base resolution: absolute XDG_CACHE_HOME, then absolute HOME; never TMPDIR / /tmp.
-    assert run_script_cache_base_for(RunCacheEnv { xdg_cache_home: "/xdg/cache", home: "/home/u", temp_dir: "/tmp" }) is Option.Some("/xdg/cache/blood/run")
-    assert run_script_cache_base_for(RunCacheEnv { xdg_cache_home: "/xdg/cache/", home: "/home/u", temp_dir: "/tmp" }) is Option.Some("/xdg/cache/blood/run")
-    assert run_script_cache_base_for(RunCacheEnv { xdg_cache_home: "rel/cache", home: "/home/u", temp_dir: "/tmp" }) is Option.Some("/home/u/.cache/blood/run")
-    assert run_script_cache_base_for(RunCacheEnv { xdg_cache_home: "/bad\nxdg", home: "/home/u", temp_dir: "/tmp" }) is Option.Some("/home/u/.cache/blood/run")
-    assert run_script_cache_base_for(RunCacheEnv { home: "/home/u", temp_dir: "/tmp" }) is Option.Some("/home/u/.cache/blood/run")
-    assert run_script_cache_base_for(RunCacheEnv { home: "rel/home", temp_dir: "/tmp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { home: "/bad\rhome", temp_dir: "/tmp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { temp_dir: "/tmp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv {}) is Option.None
+    // POSIX cache base via CacheEnv: BLOOD_CACHE_DIR, XDG_CACHE_HOME, HOME; never /tmp.
+    assert run_script_cache_base_for(blood.host.CacheEnv { cache_dir: "/custom/cache", xdg_cache_home: "/xdg/cache", home: "/home/u" }) == .Some("/custom/cache/v1/run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { cache_dir: "rel/cache", home: "/home/u" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { xdg_cache_home: "/xdg/cache", home: "/home/u" }) == .Some("/xdg/cache/blood/v1/run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { xdg_cache_home: "/xdg/cache/", home: "/home/u" }) == .Some("/xdg/cache/blood/v1/run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { xdg_cache_home: "rel/cache", home: "/home/u" }) == .Some("/home/u/.cache/blood/v1/run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { xdg_cache_home: "/bad\nxdg", home: "/home/u" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { home: "/home/u" }) == .Some("/home/u/.cache/blood/v1/run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { home: "rel/home" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { home: "/bad\rhome" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv {}) is .None
 
-    // Windows cache base resolution: absolute LOCALAPPDATA only; never USERPROFILE or temp_dir.
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\Local", user_profile: "C:\\User", temp_dir: "C:\\Temp" }) is Option.Some("C:\\Local/blood/run")
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "rel\\local", user_profile: "C:\\User", temp_dir: "C:\\Temp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:rel", user_profile: "C:\\User", temp_dir: "C:\\Temp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "\\rooted", user_profile: "C:\\User", temp_dir: "C:\\Temp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "/rooted", user_profile: "C:\\User", temp_dir: "C:\\Temp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, local_app_data: "C:\\bad\nlocal", temp_dir: "C:\\Temp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, user_profile: "C:\\User", temp_dir: "C:\\Temp" }) is Option.None
-    assert run_script_cache_base_for(RunCacheEnv { flavor: std.path.PathFlavor.Windows, temp_dir: "C:\\Temp" }) is Option.None
+    // Windows cache base via CacheEnv: LOCALAPPDATA, then USERPROFILE; no invalid fallthrough.
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\Local", user_profile: "C:\\User" }) == .Some("C:\\Local\\blood\\cache\\v1\\run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, local_app_data: "rel\\local", user_profile: "C:\\User" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:rel", user_profile: "C:\\User" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, local_app_data: "\\rooted", user_profile: "C:\\User" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, local_app_data: "/rooted", user_profile: "C:\\User" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, local_app_data: "C:\\bad\nlocal", user_profile: "C:\\User" }) is .None
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows, user_profile: "C:\\User" }) == .Some("C:\\User\\.cache\\blood\\v1\\run")
+    assert run_script_cache_base_for(blood.host.CacheEnv { flavor: .Windows }) is .None
 }
 
 test "blood run: script reader rejects NUL bytes, directories, oversized files, devices, and FIFOs" {

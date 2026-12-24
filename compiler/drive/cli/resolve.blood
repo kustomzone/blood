@@ -317,6 +317,197 @@ priv fn cli_symlinked_store_refusal(disk: blood.drive_core.Disk, db: str, fmt: b
     Option<blood.diag.Rendered>.Some(rendered)
 }
 
+/// Validates a `--slot NAME` value against [[blood.host.is_valid_slot_name]].
+priv fn parse_slot_value(verb: str, raw: str) -> str fails { CliError } {
+    if blood.host.is_valid_slot_name(raw) { return raw.clone() }
+    fail CliError.BadOperand {
+        verb: verb.clone(),
+        arg: raw.clone(),
+        want: "1-64 ASCII characters matching [A-Za-z0-9][A-Za-z0-9._-]* without '..' for --slot",
+    }
+}
+
+/// How [[cli_resolve_invocation_db]] handles a missing project root or an `.Absent` read-only slot.
+@derive(Copy)
+priv enum CliStoreMissing {
+    /// Refuse outside a project and refuse when `.ReadOnly` observes `.Absent`.
+    Require
+    /// Return `""` outside a project or when `.ReadOnly` observes `.Absent`.
+    OptionalEmpty
+    /// Refuse outside a project, but keep the computed `store_dir` when `.Absent` so endpoint
+    /// queries report not running without creating directories.
+    EndpointPath
+}
+
+/// How [[cli_resolve_invocation_db]] reports an existing `<root>/.blood` entry.
+@derive(Copy)
+priv enum DotBloodWarn {
+    EmitStderr
+    Collect
+    Suppress
+}
+
+/// Resolved store directory plus any deferred `.blood` notice line (without trailing newline).
+priv struct CliResolvedDb {
+    priv db: str
+    priv warning: Option<str> = .None
+}
+
+priv fn workspace_store_error_message(err: blood.drive_core.WorkspaceStore.Error) -> (str, str) {
+    match err {
+        .CacheInsideCheckout { cache, root } => (
+            "cache_inside_checkout",
+            "cache directory ${std.text.fmt_quoted(cache)} is inside checkout ${std.text.fmt_quoted(root)}; choose a directory outside the checkout",
+        )
+        .InvalidSlot { name } => (
+            "invalid_slot",
+            "invalid slot name ${std.text.fmt_quoted(name)} (expected 1-64 ASCII characters [A-Za-z0-9][A-Za-z0-9._-]* without '..')",
+        )
+        .Unusable { path, reason } => (
+            "unusable_cache",
+            "cache path ${std.text.fmt_quoted(path)} is not usable: $reason",
+        )
+        .Io { path, code } => (
+            "cache_io",
+            "cannot inspect ${std.text.fmt_quoted(path)} (errno $code)",
+        )
+    }
+}
+
+priv fn render_workspace_store_error(
+    err: blood.drive_core.WorkspaceStore.Error,
+    fmt: blood.diag.RenderFormat,
+) -> blood.diag.Rendered {
+    let (error, message) = workspace_store_error_message(err)
+    match fmt {
+        .Tty | .Compact => blood.diag.Rendered { text: "error: $message\n", code: 2 }
+        .Json => blood.diag.Rendered.json(NoProjectJson { ok: false, error, message }, 2)
+    }
+}
+
+priv fn dot_blood_warning_text(root: str, fmt: blood.diag.RenderFormat) -> Option<str> needs { std.os.Libc } {
+    if fmt is .Json || !blood.drive_core.has_dot_blood_entry(root) { return .None }
+    let dot_blood = std.path.join_in(std.path.host_flavor(), root, ".blood")
+    .Some("warning: ignoring ${std.text.fmt_quoted(dot_blood)} for the workspace store; default stores live in the user cache")
+}
+
+priv fn cli_invocation_checkout_root(
+    mut disk: blood.drive_core.Disk,
+    inv: CliInvocation,
+    root_override: Option<str>,
+    launch_dir: str,
+) -> Option<str> needs { std.os.Libc } {
+    if root_override is .Some(r) { return .Some(r.clone()) }
+    if inv.cmd is Command.Load { dir, .. } { return .Some(dir.clone()) }
+    query_v2_cwd_root_from(mut disk, launch_dir)
+}
+
+/// Resolves and validates the store path for `inv`, distinguishing explicit `--db`, `BLOOD_DB`,
+/// the implicit user-cache workspace store (`inv.db == ""`), and in-process test callers that pass
+/// a non-empty `default_db` with `db_explicit: false`.
+priv fn cli_resolve_invocation_db(
+    mut disk: blood.drive_core.Disk,
+    inv: CliInvocation,
+    access: blood.host.CacheAccess,
+    missing: CliStoreMissing,
+    warn: DotBloodWarn,
+    root_override: Option<str> = .None,
+) -> Result<CliResolvedDb, blood.diag.Rendered> needs { std.os.Libc } {
+    if inv.db_explicit {
+        if inv.slot is .Some {
+            return .Err(cli_usage_refusal("--slot cannot be used with --db or BLOOD_DB", inv.format))
+        }
+        if !cli_argv_names_db(inv.argv) && disk.is_system() {
+            let launch_dir = blood.drive_core.call_cwd() ?? "."
+            if cli_invocation_checkout_root(mut disk, inv, root_override, launch_dir) is .Some(root) {
+                if (try blood.drive_core.check_cache_outside_checkout(inv.db, root, .GitWorktree)) is .Err(err) {
+                    return .Err(render_workspace_store_error(err, inv.format))
+                }
+            }
+        }
+        if cli_symlinked_store_refusal(disk, inv.db, inv.format) is .Some(refusal) {
+            return .Err(refusal)
+        }
+        return .Ok(CliResolvedDb { db: inv.db.clone() })
+    }
+    if inv.db == "" {
+        let launch_dir = blood.drive_core.call_cwd() ?? "."
+        let .Some(root) = cli_invocation_checkout_root(mut disk, inv, root_override, launch_dir) else {
+            return match missing {
+                .OptionalEmpty => .Ok(CliResolvedDb { db: "" })
+                .Require | .EndpointPath => .Err(render_no_project(launch_dir, inv.format))
+            }
+        }
+        let store = match (try blood.drive_core.WorkspaceStore.resolve(root, inv.slot, access)) {
+            .Ok(ws) => ws
+            .Err(err) => return .Err(render_workspace_store_error(err, inv.format))
+        }
+        if access is .ReadOnly && store.state is .Absent {
+            return match missing {
+                .OptionalEmpty => .Ok(CliResolvedDb { db: "" })
+                .EndpointPath => .Ok(CliResolvedDb { db: store.store_dir })
+                .Require => {
+                    let message = "no workspace store found for ${std.text.fmt_quoted(root)} (run without --frozen to initialize)"
+                    let rendered = match inv.format {
+                        .Tty | .Compact => blood.diag.Rendered { text: "error: $message\n", code: 2 }
+                        .Json => blood.diag.Rendered.json(NoProjectJson { ok: false, error: "no_store", message }, 2)
+                    }
+                    .Err(rendered)
+                }
+            }
+        }
+        let warning: Option<str> = match warn {
+            .Suppress => .None
+            .EmitStderr => {
+                if dot_blood_warning_text(root, inv.format) is .Some(msg) {
+                    std.os.write_stderr("$msg\n")
+                }
+                .None
+            }
+            .Collect => dot_blood_warning_text(root, inv.format)
+        }
+        return .Ok(CliResolvedDb { db: store.store_dir, warning })
+    }
+    if inv.slot is .Some {
+        return .Err(cli_usage_refusal("--slot cannot be used with --db or BLOOD_DB", inv.format))
+    }
+    if !(missing is .OptionalEmpty) {
+        if cli_no_project_refusal(mut disk, inv.db.clone(), inv.argv.clone(), inv.format, inv.cmd is Command.Load) is .Some(refusal) {
+            return .Err(refusal)
+        }
+    }
+    if cli_symlinked_store_refusal(disk, inv.db, inv.format) is .Some(refusal) {
+        return .Err(refusal)
+    }
+    .Ok(CliResolvedDb { db: inv.db.clone() })
+}
+
+priv fn lsp_resolve_default_db(
+    root: str,
+    slot: Option<str>,
+    cache_root: Option<str>,
+) -> str needs { std.os.Libc } {
+    match (try blood.drive_core.WorkspaceStore.resolve(root, slot, .ReadOnly, cache_root)) {
+        .Ok(ws) => if ws.state is .Existing { ws.store_dir } else { "" }
+        .Err(err) => {
+            let (_, msg) = workspace_store_error_message(err)
+            std.os.write_stderr("blood lsp: $msg; using scratch store\n")
+            ""
+        }
+    }
+}
+
+priv fn lsp_check_env_db(root: str, db: str) -> str needs { std.os.Libc } {
+    match (try blood.drive_core.check_cache_outside_checkout(db, root, .GitWorktree)) {
+        .Ok(_) => db.clone()
+        .Err(err) => {
+            let (_, msg) = workspace_store_error_message(err)
+            std.os.write_stderr("blood lsp: $msg; using scratch store\n")
+            ""
+        }
+    }
+}
+
 /// Extract the `<suffix>` from a versioned compiler binary (`<dir>/blood-<suffix>` or
 /// `<dir>\blood-<suffix>.exe`, e.g. `/opt/blood/bin/blood-0.1` or `C:\blood\blood-0.2.exe`);
 /// `None` for unversioned `blood` / `blood.exe` or trailing `-`.

@@ -181,6 +181,10 @@ priv fn daemon_run_invocation(
         .Err(err) => return .Error { message: render_cli_error(err) }
     }
     if db_explicit { inv.db_explicit = true }
+    if inv.db_explicit && inv.slot is .Some {
+        let refusal = cli_usage_refusal("--slot cannot be used with --db or BLOOD_DB", inv.format)
+        return .Ran { code: refusal.code, text: refusal.text, warnings: [], to_stdout: inv.format is .Json }
+    }
     if inv.frozen {
         return .Error { message: "--frozen bypasses the resident daemon" }
     }
@@ -196,18 +200,19 @@ priv fn daemon_run_invocation(
     }
     defer { if !daemon_chdir(orig_cwd) { let _ = daemon_chdir("/") } }
 
-    if inv.db.len() == 0u64 {
+    // Ignore client-supplied `default_db` for implicit invocations and resolve server-side from
+    // `cwd` and `inv.slot` after `daemon_chdir(cwd)`.
+    if !inv.db_explicit { inv.db = "" }
+    if inv.db_explicit && inv.db.len() == 0 {
         return .Error { message: "daemon run request has empty root or db path" }
     }
     let disk = blood.drive_core.system_disk()
-    // Run project and symlinked-`.blood/` refusals on raw `inv.db` (after `daemon_chdir(cwd)`)
-    // before resolving, so `.blood/link/../store` or a symlinked `.blood` cannot be masked.
-    if cli_no_project_refusal(mut disk, inv.db.clone(), inv.argv.clone(), inv.format, false) is .Some(refusal) {
-        return .Ran { code: refusal.code, text: refusal.text, warnings: [], to_stdout: inv.format is .Json }
+    let resolved = match cli_resolve_invocation_db(mut disk, inv, .ReadWrite, .Require, .Collect) {
+        .Ok(r) => r
+        .Err(refusal) => return .Ran { code: refusal.code, text: refusal.text, warnings: [], to_stdout: inv.format is .Json }
     }
-    if cli_symlinked_store_refusal(disk, inv.db, inv.format) is .Some(refusal) {
-        return .Ran { code: refusal.code, text: refusal.text, warnings: [], to_stdout: inv.format is .Json }
-    }
+    inv.db = resolved.db
+    let store_warning = resolved.warning
     // Canonicalize `root` and `inv.db` via `std.sys.Fs.resolve` (expanding symlinks before
     // folding `..`) so `symlink/..` and `missing/..` never collapse lexically to the wrong store
     // and distinct checkouts never share a `DaemonState` slot or `ResidentState` key.
@@ -235,6 +240,7 @@ priv fn daemon_run_invocation(
     }
     let prof = blood.drive_core.RunProfile.off()
     let warnings: Vec<str> = []
+    if store_warning is .Some(msg) { warnings.push(msg) }
     let rendered = try {
         daemon_ensure_std(mut srv, mut disk, inv.db)?
         provide { std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {

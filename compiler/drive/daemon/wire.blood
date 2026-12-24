@@ -361,6 +361,9 @@ priv fn daemon_env_digest(entries: [str]) -> Result<str, DaemonEnvReject> {
             }
             if daemon_is_control_env(k) { continue }
             if !kept.contains(k) {
+                if k == "BLOOD_CACHE_DIR" && v != "" && blood.host.cache_override_dir(.Posix, v) is .None {
+                    return .Err(.RelativePath { name: k })
+                }
                 if k == "BLOOD_STD_STORE" {
                     let t = std.text.trim(v)
                     if t != "" && t != "0" && !t.starts_with("/") {

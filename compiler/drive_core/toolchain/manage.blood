@@ -2376,14 +2376,12 @@ pub fn toolchain_use(start_dir: str, ver: str) -> Result<(str, bool), str> needs
     } catch {
         std.sys.IoError { kind, .. } => return Result.Err("failed to resolve '$root': $kind")
     }
-    // Serialize manifest inspection and mutations on the same `<root>/.blood/pkg-mutation.lock`
+    // Serialize manifest inspection and mutations on the same workspace `pkg-mutation` lock
     // used by `pkg_with_commit_lock`, so manifest choice and edits happen under one lock.
-    let blood_dir = join_root_rel(abs_root.clone(), ".blood")
-    if tc_is_symlink(blood_dir) {
-        return Result.Err("'$blood_dir' is a symlink, refusing to acquire workspace commit lock")
+    let lock_path = match (try resolve_workspace_lock_path(abs_root, "pkg-mutation")) {
+        .Ok(path) => path
+        .Err(err) => return .Err("failed to resolve workspace commit lock for '$abs_root': $err")
     }
-    tc_ensure_real_dir(blood_dir, "workspace lock directory")?
-    let lock_path = join_root_rel(blood_dir, "pkg-mutation.lock")
     let lock_fd = match tc_acquire_lock(lock_path) {
         Result.Ok(fd) => fd
         Result.Err(msg) => return Result.Err(msg)

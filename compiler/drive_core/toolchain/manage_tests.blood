@@ -1191,8 +1191,10 @@ test "toolchain_use chooses the manifest and updates it under the package mutati
         assert path1 == "$expected_ws/workspace.blood" && changed1
         assert pkg_workspace_decode(tcm_read(path1)?)?.toolchain == "0.0.99"
         assert tcm_read("$ws_dir/package.blood")? == "Package { name: \"ws-pkg\" }\n"
+        let ws_lock = resolve_workspace_lock_path(ws_dir, "pkg-mutation")?
         provide { std.sys.SystemFs } {
-            assert std.sys.Fs.lstat("$ws_dir/.blood/pkg-mutation.lock")?.kind is std.sys.FileKind.File
+            assert std.sys.Fs.lstat(ws_lock)?.kind is std.sys.FileKind.File
+            assert !has_dot_blood_entry(ws_dir)
         }
 
         let pkg_dir = "$root/pkg"
@@ -1223,8 +1225,10 @@ test "toolchain_use chooses the manifest and updates it under the package mutati
         assert toolchain_use(pkg_dir, "0.0.102") is .Err(msg) && msg.contains("workspace.blood") && msg.contains("not a valid Workspace or Package manifest")
         assert pkg_decode(tcm_read("$pkg_dir/package.blood")?)?.toolchain == "0.0.101"
         provide { std.sys.SystemFs } { std.sys.Fs.remove("$pkg_dir/workspace.blood")? }
+        let pkg_lock = resolve_workspace_lock_path(pkg_dir, "pkg-mutation")?
         provide { std.sys.SystemFs } {
-            assert std.sys.Fs.lstat("$pkg_dir/.blood/pkg-mutation.lock")?.kind is std.sys.FileKind.File
+            assert std.sys.Fs.lstat(pkg_lock)?.kind is std.sys.FileKind.File
+            assert !has_dot_blood_entry(pkg_dir)
         }
 
         let sym_root = "$root/sym"
@@ -1235,12 +1239,12 @@ test "toolchain_use chooses the manifest and updates it under the package mutati
             std.sys.Fs.symlink(real_blood, "$sym_root/.blood")?
         }
         tcm_write("$sym_root/package.blood", "Package { name: \"sym\" }\n")?
-        let Result.Err(lock_err) = toolchain_use(sym_root.clone(), "0.0.99") else {
-            assert false
-            return
+        assert toolchain_use(sym_root.clone(), "0.0.99") is .Ok
+        let sym_lock = resolve_workspace_lock_path(sym_root, "pkg-mutation")?
+        provide { std.sys.SystemFs } {
+            assert std.sys.Fs.lstat(sym_lock)?.kind is std.sys.FileKind.File
+            assert std.sys.Fs.list(real_blood)?.is_empty()
         }
-        assert lock_err.contains("symlink")
-        assert tcm_read("$sym_root/package.blood")? == "Package { name: \"sym\" }\n"
     }
 }
 @derive(Copy) priv struct TcmLockState {
@@ -2430,8 +2434,10 @@ test "toolchain_use resolves a relative workspace root from a nested subdirector
         assert changed
         assert path == "$expected_ws/package.blood"
         assert pkg_decode(tcm_read(path)?)?.toolchain == "0.0.99"
+        let expected_lock = resolve_workspace_lock_path(expected_ws, "pkg-mutation")?
         provide { std.sys.SystemFs } {
-            assert std.sys.Fs.lstat("$expected_ws/.blood/pkg-mutation.lock")?.kind is std.sys.FileKind.File
+            assert std.sys.Fs.lstat(expected_lock)?.kind is std.sys.FileKind.File
+            assert !has_dot_blood_entry(expected_ws)
         }
     }
 }
